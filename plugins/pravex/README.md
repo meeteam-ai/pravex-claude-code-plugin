@@ -413,6 +413,15 @@ Since 0.17.0 a requirement can be built end to end:
   made up: those, and only those, stop the run. It never reads the real `.env`; the
   values never go to an agent, the repository or Pravex — only their names and how they
   were made. `cfg.autoPrepare: false` turns it off for a run.
+- **Each part proves itself with its own tests** (0.19.1). A plan that gives two parts
+  the same test file is refused and asked again, before anything is built, and a part
+  never rewrites the tests an earlier part already proved with: those are put back and
+  the tester is told to write its own file. When Claude Code refuses an agent a file
+  tool, the run says which file. A check that only says it could not reach a local
+  service (`ECONNREFUSED`, no variable named) gets the committed example's addresses of
+  this machine that are not set yet (`REDIS_URL=redis://localhost:56379`), since the
+  application may fall back to a default port the repository does not use; a database
+  only when it is a test one, so no check writes to the developer's own data.
 - **What the checks need from the machine** is said in `.pravex/project.json`, a file
   agents cannot change: `{"checks": ["pnpm test"], "setup": ["docker compose up -d db"],
   "env": ["TEST_DATABASE_URL"]}`. The values go in `~/.pravex/env/<owner>__<repo>.env`

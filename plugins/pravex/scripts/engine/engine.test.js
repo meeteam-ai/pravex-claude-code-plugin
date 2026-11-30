@@ -172,6 +172,37 @@ test('a command that is not a plain check is never run', async () => {
   assert.ok(!fs.existsSync(mark));
 });
 
+test('a plan that gives two parts the same test file is asked again, and the second one is built', async () => {
+  const { dir } = start();
+  const T2 = { ...TASK, id: 'T2', title: 'Other', files: ['other.js'] };
+  const ask = agents({
+    planner: (n) => ok({ tasks: n === 1 ? [TASK, T2] : [TASK] }),
+  });
+  const r = await go(dir, ask);
+  assert.equal(ask.calls.planner, 2);
+  assert.match(ask.prompts.filter(([role]) => role === 'planner')[1][1], /T2: mul\.test\.js is also a test file of T1/);
+  assert.equal(r.status, 'done');
+});
+
+test('a later part never rewrites the tests an earlier one proved with, and is told to write its own', async () => {
+  const { dir } = start();
+  const T2 = { ...TASK, id: 'T2', title: 'Other', files: ['other.js'], tests: ['other.test.js'] };
+  const ask = agents({
+    planner: () => ok({ tasks: [TASK, T2] }),
+    tester: (n, cwd, job) => {
+      // The second part edits the first part's proven tests instead of writing its own.
+      fs.writeFileSync(path.join(cwd, 'mul.test.js'), job.prompt.includes('"id": "T2"') ? `${MUL_TEST}// more\n` : MUL_TEST);
+      return ok({ status: 'DONE', files: [], command: 'node --test mul.test.js', covers: [], note: '' });
+    },
+  });
+  const r = await go(dir, ask);
+  const t2 = r.state.tasks.find((t) => t.id === 'T2');
+  assert.equal(t2.blocked.reason, 'no-tests');
+  assert.match(t2.redWhy, /mul\.test\.js already holds the proven tests of another part/);
+  assert.equal(r.state.tasks.find((t) => t.id === 'T1').phase, 'done');
+  assert.equal(fs.readFileSync(path.join(dir, 'repo/mul.test.js'), 'utf8'), MUL_TEST);
+});
+
 test('a reviewer sends it back with exact points, and they reach the builder', async () => {
   const { dir } = start();
   const ask = agents({ reviewer: (n) => ok(n === 1 ? { verdict: 'FIX', fixes: [{ file: 'mul.js', problem: 'negative numbers', check: 'mul(-1,2)' }], gaps: ['big numbers'], notes: [] } : { verdict: 'APPROVED', fixes: [], gaps: [], notes: [] }) });

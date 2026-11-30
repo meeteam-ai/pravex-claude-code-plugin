@@ -8,6 +8,8 @@
  * and a run always finishes as done, partial, failed or infeasible (or pauses, and can be resumed).
  */
 
+const { clean, matches } = require('./globs');
+
 const DEFAULTS = {
   maxRounds: 3, // build rounds per task before it is set aside
   extraRounds: 2, // more rounds once a diagnosis has changed the strategy
@@ -364,7 +366,10 @@ function next(s) {
  * Problems of a plan an agent proposed, and the order to run it in. A plan is only data until this accepts it: ids,
  * dependencies that exist and do not loop, paths that stay inside the repository and off the protected ones.
  */
-function checkPlan(tasks, { criteria = [], protectedGlobs = [], maxTasks = DEFAULTS.maxTasks, existing = [] } = {}) {
+/** Two test paths or patterns that can name the same file. */
+const sameTests = (a, b) => typeof a === 'string' && typeof b === 'string' && (clean(a) === clean(b) || matches(a, [b]) || matches(b, [a]));
+
+function checkPlan(tasks, { criteria = [], protectedGlobs = [], maxTasks = DEFAULTS.maxTasks, existing = [], taken = [] } = {}) {
   const problems = [];
   if (!Array.isArray(tasks) || !tasks.length) return { problems: ['the plan has no tasks'], order: [] };
   if (tasks.length > maxTasks) problems.push(`the plan has ${tasks.length} tasks; at most ${maxTasks}`);
@@ -385,6 +390,17 @@ function checkPlan(tasks, { criteria = [], protectedGlobs = [], maxTasks = DEFAU
       }
     }
     if (!Array.isArray(t.criteria) || !t.criteria.length) problems.push(`${t.id} proves no criterion`);
+  }
+  // A test file proves one task. Shared, a later task can only rewrite tests an earlier one already proved with, which
+  // is refused; so it is refused here, while the plan can still be fixed.
+  const owners = [...taken.map((x) => ({ id: x.id, tests: x.tests || [] }))];
+  for (const t of tasks) {
+    if (!t || !TASK_ID.test(String(t.id)) || !Array.isArray(t.tests)) continue;
+    for (const g of t.tests) {
+      const other = owners.find((o) => o.id !== t.id && o.tests.some((h) => sameTests(g, h)));
+      if (other) problems.push(`${t.id}: ${g} is also a test file of ${other.id}; each task needs its own new test files`);
+    }
+    owners.push({ id: t.id, tests: t.tests.filter((g) => typeof g === 'string') });
   }
   for (const t of tasks) for (const d of t.dependsOn || []) if (!ids.has(d) && !existing.includes(d)) problems.push(`${t.id} depends on ${d}, which is not in the plan`);
   const known = new Set(criteria.map((c) => c.id));

@@ -292,6 +292,34 @@ test('acceptance tests that cannot run for want of a generated value are prepare
   assert.ok(history.includes('prepare'));
 });
 
+test('a service it cannot reach, with no name said, gets the example\'s local address; never the developer\'s database', async () => {
+  assert.deepEqual(readiness.localAddresses({ REDIS_URL: 'redis://localhost:56379', DATABASE_URL: 'postgresql://u:u@localhost:55432/dev', TEST_DATABASE_URL: 'postgresql://u:u@localhost:55432/dev_test', API_URL: 'https://api.example.com', STRIPE_WEBHOOK_URL: 'http://localhost:4000/hook', SET: 'redis://localhost:1' }, { SET: 'x' }), [
+    { name: 'REDIS_URL', value: 'redis://localhost:56379', how: 'example' },
+    { name: 'TEST_DATABASE_URL', value: 'postgresql://u:u@localhost:55432/dev_test', how: 'example' },
+  ]);
+  const refused = "if (!process.env.APP_REDIS_URL) { console.error('[ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379'); process.exit(1); }\nimport t from 'node:test'; t('app', () => {});\n";
+  const { dir, envFile } = setup({ 'app.test.js': refused, '.env.example': 'APP_REDIS_URL=redis://localhost:56379\nDATABASE_URL=postgresql://u:u@localhost:55432/dev\n' });
+  const r = await go(dir, agents(), { envFile });
+  assert.equal(r.status, 'done', 'no pause: the address was in the example');
+  const kept = readiness.parseEnv(fs.readFileSync(envFile, 'utf8'));
+  assert.equal(kept.APP_REDIS_URL, 'redis://localhost:56379');
+  assert.equal(kept.DATABASE_URL, undefined, 'a check never gets the developer\'s own database');
+});
+
+test('a diagnosis that finds a refused service far down its words still gets the example\'s address, and the part goes on', async () => {
+  const { dir, envFile } = setup({ '.env.example': 'APP_REDIS_URL=redis://localhost:56379\n' });
+  // Like ioredis behind a web server: the refusal names no host and no variable, so no check output says "could not run".
+  const needy = "if (!process.env.APP_REDIS_URL) { console.error('[WebServer] [ioredis] Unhandled error event: ECONNREFUSED'); process.exit(1); }\n" + MUL_TEST;
+  const ask = agents({
+    tester: (n, cwd) => (fs.writeFileSync(path.join(cwd, 'mul.test.js'), needy), ok({ status: 'DONE', files: ['mul.test.js'], command: 'node --test mul.test.js', covers: [{ criterion: 'AC-1', test: 'multiplies' }], note: '' })),
+    diagnoser: () => ok({ kind: 'environment', cause: `${'La prueba nunca llega a probar el código: Playwright levanta la API con una dirección que arma su archivo de entorno. '.repeat(4)}Toda la salida son errores ECONNREFUSED.`, strategy: 'levantar el servicio', testsWrong: false }),
+  });
+  const r = await go(dir, ask, { envFile });
+  assert.equal(r.status, 'done');
+  assert.equal(readiness.parseEnv(fs.readFileSync(envFile, 'utf8')).APP_REDIS_URL, 'redis://localhost:56379');
+  assert.ok(types(dir).includes('task.recheck'));
+});
+
 test('preparing by itself can be turned off for a run', async () => {
   const { dir, envFile } = setup({ 'app.test.js': NEEDS_SECRET });
   const { dir: d2 } = { dir };
