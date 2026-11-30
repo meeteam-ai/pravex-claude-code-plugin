@@ -205,6 +205,45 @@ test('a later part never rewrites the tests an earlier one proved with, and is t
   assert.equal(fs.readFileSync(path.join(dir, 'repo/mul.test.js'), 'utf8'), MUL_TEST);
 });
 
+test('tests found wrong again after writing them anew are mended by the tester, not bent around by the builder', async () => {
+  const { dir } = start();
+  const WRONG = MUL_TEST.replace('mul(2, 3), 6', 'mul(2, 3), 7');
+  const ask = agents({
+    // Wrong twice (first try, then after the restart); the third call is the repair, which mends the expectation.
+    tester: (n, cwd, job) => {
+      const repair = job.prompt.includes('found the TESTS wrong');
+      fs.writeFileSync(path.join(cwd, 'mul.test.js'), repair ? MUL_TEST : WRONG);
+      return ok({ status: 'DONE', files: ['mul.test.js'], command: 'node --test mul.test.js', covers: [{ criterion: 'AC-1', test: 'multiplies' }], note: '' });
+    },
+    diagnoser: () => ok({ kind: 'tests', cause: 'the test expects 7 for 2×3', strategy: 'expect 6', testsWrong: true }),
+  });
+  const r = await go(dir, ask);
+  assert.equal(r.status, 'done');
+  const ev = journal.read(dir);
+  assert.equal(ev.filter((e) => e.type === 'task.restarted').length, 1);
+  const mended = ev.find((e) => e.type === 'task.repaired');
+  assert.equal(mended.ok, true);
+  assert.match(ask.prompts.filter(([role]) => role === 'tester').at(-1)[1], /the test expects 7 for 2×3/);
+  assert.equal(fs.readFileSync(path.join(dir, 'repo/mul.test.js'), 'utf8'), MUL_TEST);
+});
+
+test('a repair that drops a test is not taken', async () => {
+  const { dir } = start();
+  const WRONG = MUL_TEST.replace('mul(2, 3), 6', 'mul(2, 3), 7');
+  const ask = agents({
+    tester: (n, cwd, job) => {
+      fs.writeFileSync(path.join(cwd, 'mul.test.js'), job.prompt.includes('found the TESTS wrong') ? "import t from 'node:test';\n" : WRONG);
+      return ok({ status: 'DONE', files: ['mul.test.js'], command: 'node --test mul.test.js', covers: [], note: '' });
+    },
+    diagnoser: () => ok({ kind: 'tests', cause: 'wrong expectation', strategy: 'fix it', testsWrong: true }),
+  });
+  const r = await go(dir, ask);
+  assert.notEqual(r.status, 'done');
+  const repairs = journal.read(dir).filter((e) => e.type === 'task.repaired');
+  assert.ok(repairs.length >= 1 && repairs.every((e) => !e.ok));
+  assert.match(repairs[0].why, /lost tests in mul\.test\.js/);
+});
+
 test('a reviewer sends it back with exact points, and they reach the builder', async () => {
   const { dir } = start();
   const ask = agents({ reviewer: (n) => ok(n === 1 ? { verdict: 'FIX', fixes: [{ file: 'mul.js', problem: 'negative numbers', check: 'mul(-1,2)' }], gaps: ['big numbers'], notes: [] } : { verdict: 'APPROVED', fixes: [], gaps: [], notes: [] }) });

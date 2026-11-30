@@ -432,6 +432,12 @@ Since 0.17.0 a requirement can be built end to end:
   it off. Agents that write may no longer start browsers, end-to-end suites, dev or
   production servers, full builds or containers: Claude Code refuses those commands to
   them, and the engine runs the checks itself, one at a time.
+- **Wrong tests are mended, not worked around** (0.19.3). When a diagnosis finds a
+  part's tests wrong, they are written anew once; found wrong again, the tester mends
+  exactly what the diagnosis points at (an ambiguous selector, a wrong expectation),
+  keeping every test, and the part is checked again without spending a build round. A
+  mend that drops or skips a test is not taken. The builder is told never to change
+  the product to fit a test that is wrong.
 - **What the checks need from the machine** is said in `.pravex/project.json`, a file
   agents cannot change: `{"checks": ["pnpm test"], "setup": ["docker compose up -d db"],
   "env": ["TEST_DATABASE_URL"]}`. The values go in `~/.pravex/env/<owner>__<repo>.env`
