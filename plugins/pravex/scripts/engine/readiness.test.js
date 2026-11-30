@@ -1,4 +1,6 @@
 'use strict';
+// Tests run the engine on machines of any size: the wait for memory is tested on its own (memory.test.js).
+process.env.PRAVEX_MIN_FREE_GB = '0';
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
