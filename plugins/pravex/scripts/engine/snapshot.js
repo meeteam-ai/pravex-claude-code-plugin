@@ -79,7 +79,7 @@ function reasonOf(s, events = []) {
 function project(events) {
   const s = fold(events);
   const f = s.feasibility;
-  const waiting = last(events.filter((e) => e.type === 'run.waiting' || e.type === 'job.started' || e.type === 'run.resumed'));
+  const waiting = last(events.filter((e) => e.type === 'run.waiting' || e.type === 'run.waited' || e.type === 'job.started' || e.type === 'run.resumed'));
   const jobs = events
     .filter((e) => e.type === 'job.finished')
     .map((e, i) => ({ n: i + 1, at: e.at, role: e.role, ...(e.task ? { task: e.task } : {}), ...(e.model ? { model: e.model } : {}), ms: Math.round(e.ms || 0), usd: e.usd || 0, ok: e.done !== undefined ? !!e.done : !!e.ok, ...(e.error ? { error: e.error } : {}) }));

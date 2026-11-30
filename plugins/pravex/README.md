@@ -422,6 +422,16 @@ Since 0.17.0 a requirement can be built end to end:
   this machine that are not set yet (`REDIS_URL=redis://localhost:56379`), since the
   application may fall back to a default port the repository does not use; a database
   only when it is a test one, so no check writes to the developer's own data.
+- **It never fills the machine's memory** (0.19.2). End-to-end checks start a web
+  server, an API and a browser at once. Before each check, and before each agent that
+  writes, the engine looks at the memory the system can give (`vm_stat` on macOS,
+  `MemAvailable` on Linux, not just free pages) and, when there is less than a check
+  needs (3 GB, at most a quarter of the machine; an agent 1.5 GB), it waits, says so
+  once (Pravex shows it waiting) and goes on by itself when there is room.
+  `PRAVEX_MIN_FREE_GB` on the machine or `cfg.minFreeGb` changes the figure; 0 turns
+  it off. Agents that write may no longer start browsers, end-to-end suites, dev or
+  production servers, full builds or containers: Claude Code refuses those commands to
+  them, and the engine runs the checks itself, one at a time.
 - **What the checks need from the machine** is said in `.pravex/project.json`, a file
   agents cannot change: `{"checks": ["pnpm test"], "setup": ["docker compose up -d db"],
   "env": ["TEST_DATABASE_URL"]}`. The values go in `~/.pravex/env/<owner>__<repo>.env`

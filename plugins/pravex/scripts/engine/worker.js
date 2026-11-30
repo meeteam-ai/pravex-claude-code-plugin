@@ -27,6 +27,18 @@ const NEVER = [
   ...PRIVATE.flatMap((p) => [`Read(${p}/**)`, `Read(${p})`]), 'Read(**/.env)', 'Read(**/.env.*)',
 ];
 
+/**
+ * What fills a machine's memory and is the engine's to run, not an agent's: browsers and end-to-end suites, dev and
+ * production servers, full builds, containers. The engine runs the checks after each job, one at a time and only when
+ * there is room (memory.js); an agent that starts them too doubles it. Refused to writers, whatever the command line
+ * around them (`pnpm --filter web exec playwright test …`).
+ */
+const HEAVY = [
+  '*playwright test*', '*playwright install*', '*cypress run*', '*cypress open*', '*test:e2e*', '*e2e:test*',
+  '*next dev*', '*next build*', '*next start*', '*nest start*', '*vite build*', '*nuxt dev*', '*nuxt build*', '*astro dev*', '*astro build*',
+  '*docker run*', '*docker compose*', '*docker-compose*', '*podman*',
+].map((p) => `Bash(${p})`);
+
 const sandboxFor = () => ({
   disableAllHooks: true,
   sandbox: {
@@ -45,7 +57,7 @@ function argsFor({ role, prompt, schema, model, maxUsd }) {
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--json-schema', JSON.stringify(schema), '--max-turns', String(r.maxTurns), '--max-budget-usd', String(Math.max(0.1, maxUsd).toFixed(2))];
   args.push('--model', model || r.model, '--strict-mcp-config', '--setting-sources', 'project', '--no-session-persistence', '--permission-mode', 'dontAsk');
   args.push('--settings', JSON.stringify(writes ? sandboxFor() : { disableAllHooks: true }));
-  args.push('--tools', r.tools.join(','), '--disallowedTools', ...NEVER);
+  args.push('--tools', r.tools.join(','), '--disallowedTools', ...NEVER, ...(writes ? HEAVY : []));
   args.push('--allowedTools', 'Read(./**)', ...(writes ? ['Edit(./**)', 'Write(./**)'] : []));
   return args;
 }
@@ -118,4 +130,4 @@ async function ask(job, { claude = 'claude', timeoutMs = 45 * 60e3, idleMs = 10 
   return { ok: false, error, resetsAt: limited && limited.resetsAt ? Number(limited.resetsAt) * 1000 : null, detail: String((result && result.result) || text || r.err || '').slice(-600), ...base };
 }
 
-module.exports = { ROLES, PRIVATE, ask, argsFor, classify, sandboxFor };
+module.exports = { ROLES, PRIVATE, HEAVY, ask, argsFor, classify, sandboxFor };

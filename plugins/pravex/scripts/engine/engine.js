@@ -25,6 +25,7 @@ const prompts = require('./prompts');
 const schemas = require('./schemas');
 const { report, explain } = require('./report');
 const readiness = require('./readiness');
+const memory = require('./memory');
 
 // Outside ~/.pravex, which holds the sign-in and no agent may read.
 const BUILDS = path.join(os.homedir(), '.pravex-builds');
@@ -246,6 +247,8 @@ async function drive(dir, opts = {}) {
       put({ type: 'job.started', job: n, role, task: task || undefined });
       const left = Math.max(0.2, s.cfg.maxUsd - s.usd);
       const model = models[role] || (role === 'builder' && task && taskOf(task).round >= 2 ? 'opus' : undefined);
+      // A writer runs commands of its own: it starts only when the machine has room for them.
+      if (worker.ROLES[role].tools.includes('Edit') && !(await roomFor('agent'))) return pause('stopped');
       log(`${task || ''} ${role}`.trim(), 'start');
       let r = await ask({ role, prompt, schema, cwd: repo, model, maxUsd: Math.min(left, s.cfg.jobUsd || left) }, { claude, signal: ac.signal, timeoutMs: jobTimeoutMs });
       guardGit(dir, repo);
@@ -305,7 +308,35 @@ async function drive(dir, opts = {}) {
    */
   const machineEnv = () => (s.base ? readiness.checkEnv({ key: readiness.repoKey(s.base.origin, s.base.repo), names: readiness.projectConfig(repo).env, file: opts.envFile }) : { env: {}, missing: [], file: null });
   let given = machineEnv();
-  const checkCmd = (c, o = {}) => check(c, { cwd: repo, signal: ac.signal, timeoutMs: checkTimeoutMs, env: { ...cleanEnv(), ...given.env }, ...o });
+  const checkCmd = async (c, o = {}) => {
+    if (!(await roomFor('check'))) return { command: c, ok: false, why: 'stopped', output: '', ms: 0 };
+    return check(c, { cwd: repo, signal: ac.signal, timeoutMs: checkTimeoutMs, env: { ...cleanEnv(), ...given.env }, ...o });
+  };
+
+  /**
+   * Waits until this machine has the memory a step needs (`memory.needed`), so a run never chokes it: an end-to-end check
+   * starts servers and a browser at once. It says so once while it waits, and goes on by itself. False when it was stopped.
+   */
+  async function roomFor(kind) {
+    const mem = opts.memory || memory;
+    const need = mem.needed(kind, { cfg: s.cfg });
+    if (!need) return true;
+    let said = false;
+    for (;;) {
+      if (ac.signal.aborted) return false;
+      const free = mem.available();
+      if (free >= need) {
+        if (said) put({ type: 'run.waited', why: 'low-memory', freeGb: memory.toGb(free) });
+        return true;
+      }
+      if (!said) {
+        said = true;
+        put({ type: 'run.waiting', why: 'low-memory', until: null, freeGb: memory.toGb(free), needGb: memory.toGb(need), kind });
+        log('waiting', `low memory: ${memory.toGb(free)} GB free, ${kind} needs ${memory.toGb(need)} GB`);
+      }
+      await sleep(opts.memoryPollMs || 30_000, ac.signal);
+    }
+  }
 
   /**
    * The checks cannot run here. The first time, it stops and says what is missing; once a person resumed after this same
