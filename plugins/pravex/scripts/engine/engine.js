@@ -26,6 +26,12 @@ const schemas = require('./schemas');
 const { report, explain } = require('./report');
 const readiness = require('./readiness');
 const memory = require('./memory');
+/**
+ * Turborepo in strict mode hands a task only the variables its turbo.json lists, so what this machine gives the checks
+ * never reached them (napa: S3_* "received undefined" though set). Loose mode passes them on, unless the machine says
+ * otherwise.
+ */
+const LOOSE = process.env.TURBO_ENV_MODE ? {} : { TURBO_ENV_MODE: 'loose' };
 
 // Outside ~/.pravex, which holds the sign-in and no agent may read.
 const BUILDS = path.join(os.homedir(), '.pravex-builds');
@@ -310,7 +316,7 @@ async function drive(dir, opts = {}) {
   let given = machineEnv();
   const checkCmd = async (c, o = {}) => {
     if (!(await roomFor('check'))) return { command: c, ok: false, why: 'stopped', output: '', ms: 0 };
-    return check(c, { cwd: repo, signal: ac.signal, timeoutMs: checkTimeoutMs, env: { ...cleanEnv(), ...given.env }, ...o });
+    return check(c, { cwd: repo, signal: ac.signal, timeoutMs: checkTimeoutMs, env: { ...cleanEnv(), ...LOOSE, ...given.env }, ...o });
   };
 
   /**
@@ -417,6 +423,9 @@ async function drive(dir, opts = {}) {
     // A name it lists that this machine does give is not what is missing (a check that prints them all at once).
     const named = String(r.problem.missing || '').split(/,\s*/).filter(Boolean);
     const unset = named.filter((n) => given.env[n] === undefined);
+    // Every name it says is missing, this machine already gives: setting them again cannot help, so asking a person to
+    // would only loop. It is an ordinary failure, and goes where those go (a check that already failed, a diagnosis).
+    if (named.length && !unset.length) return null;
     const problem = { ...r.problem, missing: (unset.length ? unset : named).join(', ') || null };
     return { task, command: r.command, line: problem.line, missing: problem.missing, fp: readiness.problemFp(r.command, problem), evidence: r.output };
   };

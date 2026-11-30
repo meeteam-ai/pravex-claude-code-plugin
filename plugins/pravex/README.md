@@ -438,6 +438,11 @@ Since 0.17.0 a requirement can be built end to end:
   keeping every test, and the part is checked again without spending a build round. A
   mend that drops or skips a test is not taken. The builder is told never to change
   the product to fit a test that is wrong.
+- **Values reach checks run through Turborepo** (0.19.4). Turborepo in strict mode
+  hands a task only the variables its `turbo.json` lists, so the machine's values never
+  reached the tests. Checks now run with `TURBO_ENV_MODE=loose` (unless the machine sets
+  it). And when every variable a check says is missing is one this machine already
+  gives, the run no longer stops to ask for it again: it is an ordinary failing check.
 - **What the checks need from the machine** is said in `.pravex/project.json`, a file
   agents cannot change: `{"checks": ["pnpm test"], "setup": ["docker compose up -d db"],
   "env": ["TEST_DATABASE_URL"]}`. The values go in `~/.pravex/env/<owner>__<repo>.env`
