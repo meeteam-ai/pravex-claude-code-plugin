@@ -672,6 +672,22 @@ async function drive(dir, opts = {}) {
       }
     },
 
+    /** Its own tests mended where an independent diagnosis found them wrong; none is lost, none is skipped. */
+    async repair(a) {
+      const t = taskOf(a.task);
+      resetTo(repo, t.sha);
+      const count = (f) => (fs.existsSync(path.join(repo, f)) ? (fs.readFileSync(path.join(repo, f), 'utf8').match(/\b(?:it|test|t)\s*\(/g) || []).length : 0);
+      const before = Object.fromEntries(Object.keys(t.testHashes).map((f) => [f, count(f)]));
+      const v = await job('tester', t.id, prompts.repairer(s, t), schemas.TESTS);
+      if (!v) return;
+      const { kept, dodges, sha } = settle({ allow: Object.keys(t.testHashes), frozen: provenElsewhere(t), message: `test: ${t.title} (${t.id}, mended)` });
+      const lost = Object.keys(before).filter((f) => count(f) < before[f]);
+      const fine = kept.length > 0 && !dodges.length && !lost.length && allowed(v.command);
+      if (!fine) resetTo(repo, t.sha);
+      put({ type: 'task.repaired', task: t.id, ok: fine, ...(fine ? { testHashes: integrity.hashFiles(repo, Object.keys(t.testHashes)), command: v.command, covers: v.covers, sha } : { why: lost.length ? `lost tests in ${lost.join(', ')}` : dodges.length ? 'skipped tests or silenced checks' : 'nothing was mended' }) });
+      log(t.id, fine ? 'tests mended' : 'tests not mended');
+    },
+
     async restart(a) {
       const t = taskOf(a.task);
       resetTo(repo, t.baseSha);

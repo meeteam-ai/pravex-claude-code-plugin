@@ -76,6 +76,7 @@ const newTask = (t) => ({
   widened: 0,
   restarts: 0,
   extended: 0, // the review round whose missing tests were already added
+  repaired: 0, // times its own tests were mended after a diagnosis found them wrong
   covers: [],
   baseSha: null,
   sha: null,
@@ -184,6 +185,14 @@ function reduce(s, e) {
       for (const g of e.gaps || []) addGap(s, g, e.task);
       if (t) Object.assign(t, { phase: 'built', round: e.round, sha: e.sha || t.sha, violations: [...t.violations, ...(e.violations || [])], gaps: [...t.gaps, ...(e.gaps || [])] });
       if (e.sha) s.tip = e.sha;
+      break;
+    case 'task.repaired':
+      // Its own tests mended where a diagnosis said they were wrong: checked again, without spending a build round.
+      if (t) {
+        t.repaired += 1;
+        if (e.ok) Object.assign(t, { phase: 'built', sha: e.sha, testHashes: e.testHashes, testCommand: e.command || t.testCommand, covers: e.covers || t.covers, diagnosis: null, diagnosedFp: null, fps: [] });
+      }
+      if (e.ok && e.sha) s.tip = e.sha;
       break;
     case 'task.extended':
       if (t) Object.assign(t, { extended: t.round, ...(e.ok ? { testHashes: e.testHashes, testCommand: e.command || t.testCommand, covers: e.covers || t.covers, sha: e.sha } : {}) });
@@ -297,6 +306,9 @@ function taskAction(s, t) {
     if (t.ok) return { do: 'review', task: t.id, final: t.round >= limit };
     // The same failure twice: trying again the same way is wasted money. Someone who did not build it looks first.
     if (t.diagnosis && t.diagnosis.testsWrong && t.restarts < 1) return { do: 'restart', task: t.id };
+    // Wrong again after writing them anew: the tester mends what the diagnosis points at. The builder, who may not touch
+    // a test, would otherwise bend the product to fit it.
+    if (t.diagnosis && t.diagnosis.testsWrong && t.repaired < 2 && t.diagnosedFp === lastFp(t)) return { do: 'repair', task: t.id };
     if (stuck(t) && t.diagnosedFp !== lastFp(t)) return { do: 'diagnose', task: t.id };
     if (t.round < limit) return { do: 'build', task: t.id, round: t.round + 1, why: 'checks' };
     if (!t.diagnosis) return { do: 'diagnose', task: t.id };

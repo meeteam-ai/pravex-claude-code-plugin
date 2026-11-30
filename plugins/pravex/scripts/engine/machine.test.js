@@ -161,6 +161,10 @@ function play(seed) {
       case 'restart':
         ev.push({ type: 'task.restarted', task: a.task });
         break;
+      case 'repair':
+        job('tester', a.task, ok);
+        if (ok) ev.push({ type: 'task.repaired', task: a.task, ok: rnd() > 0.4, testHashes: {}, sha: `r${n}` });
+        break;
       case 'extend':
         job('tester', a.task, ok);
         if (ok) ev.push({ type: 'task.extended', task: a.task, ok: rnd() > 0.3, testHashes: {} });
