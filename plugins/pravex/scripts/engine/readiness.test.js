@@ -322,6 +322,25 @@ test('a diagnosis that finds a refused service far down its words still gets the
   assert.ok(types(dir).includes('task.recheck'));
 });
 
+test('checks get the machine\'s values through Turborepo, and names it already gives are never asked for again', async () => {
+  // Like turbo in strict mode: the variable reaches the test only in loose mode.
+  const turbo = "if (process.env.TURBO_ENV_MODE !== 'loose' || !process.env.APP_S3_ENDPOINT) { console.error('@app/api:test:   APP_S3_ENDPOINT: Invalid input: expected string, received undefined'); process.exit(1); }\nimport t from 'node:test'; t('app', () => {});\n";
+  const { dir, envFile } = setup({ 'app.test.js': turbo });
+  fs.writeFileSync(envFile, 'APP_S3_ENDPOINT=http://localhost:59000\n');
+  const r = await go(dir, agents(), { envFile });
+  assert.equal(r.status, 'done');
+  assert.ok(!types(dir).includes('env.blocked'));
+  assert.ok(journal.read(dir).find((e) => e.type === 'run.prepared').checks.every((c) => c.ok), 'the check ran and passed');
+
+  // Given, and still reported missing (the app reads only its own .env, say): an ordinary failing check, never a pause.
+  const deaf = "console.error('APP_S3_ENDPOINT: Invalid input: expected string, received undefined'); process.exit(1);\nimport t from 'node:test'; t('app', () => {});\n";
+  const two = setup({ 'app.test.js': deaf });
+  fs.writeFileSync(two.envFile, 'APP_S3_ENDPOINT=http://localhost:59000\n');
+  const r2 = await go(two.dir, agents(), { envFile: two.envFile });
+  assert.notEqual(r2.status, 'paused');
+  assert.ok(!types(two.dir).includes('env.blocked'));
+});
+
 test('preparing by itself can be turned off for a run', async () => {
   const { dir, envFile } = setup({ 'app.test.js': NEEDS_SECRET });
   const { dir: d2 } = { dir };
