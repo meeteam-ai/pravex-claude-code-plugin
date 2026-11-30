@@ -337,7 +337,9 @@ async function drive(dir, opts = {}) {
    * something was prepared and the check is worth running again.
    */
   async function autoPrepare(b) {
-    if (s.cfg.autoPrepare === false || s.autoPrepared.length >= 3 || s.autoPrepared.includes(b.fp)) return false;
+    if (s.cfg.autoPrepare === false || s.autoPrepared.length >= 3) return false;
+    // The same problem again is only worth another try with something not given before (a value, not a restart).
+    const again = s.autoPrepared.includes(b.fp);
     given = machineEnv();
     const example = readiness.readExample(repo);
     const names = String(b.missing || '').split(/,\s*/).filter(Boolean);
@@ -348,7 +350,13 @@ async function drive(dir, opts = {}) {
       if (v) fill.push({ name, ...v });
       else left.push(name);
     }
-    const services = readiness.NOT_RUNNING.test(b.line || '') || !names.length ? await startServices() : [];
+    // Read in all it printed: the line kept for a person is cut, and the refusal may come later.
+    const refused = readiness.NOT_RUNNING.test(b.line || '') || readiness.NOT_RUNNING.test(String(b.evidence || '').slice(-50_000));
+    const unreachable = refused || !names.length;
+    // A service it could not reach: the example's local addresses may be what it lacks (a default port the repository does not use).
+    if (refused) for (const a of readiness.localAddresses(example, given.env)) if (!fill.some((f) => f.name === a.name)) fill.push(a);
+    if (again && !fill.length) return false;
+    const services = unreachable && !again ? await startServices() : [];
     const written = fill.length && given.file ? readiness.writeMachineEnv(given.file, fill) : [];
     if (!written.length && !services.length) return false;
     given = machineEnv();
@@ -379,9 +387,12 @@ async function drive(dir, opts = {}) {
     const named = String(r.problem.missing || '').split(/,\s*/).filter(Boolean);
     const unset = named.filter((n) => given.env[n] === undefined);
     const problem = { ...r.problem, missing: (unset.length ? unset : named).join(', ') || null };
-    return { task, command: r.command, line: problem.line, missing: problem.missing, fp: readiness.problemFp(r.command, problem) };
+    return { task, command: r.command, line: problem.line, missing: problem.missing, fp: readiness.problemFp(r.command, problem), evidence: r.output };
   };
   const diffOf = (t) => git(repo, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', `${t.baseSha}..HEAD`], { allowFail: true });
+
+  /** The test files other parts proved with, and their hashes: no later part rewrites them. */
+  const provenElsewhere = (t) => Object.assign({}, ...s.tasks.filter((x) => x.id !== t.id).map((x) => x.testHashes || {}));
 
   /** After a job that writes: keep what the role may change, put the rest back, and commit it. */
   function settle({ allow, frozen = {}, message }) {
@@ -492,7 +503,7 @@ async function drive(dir, opts = {}) {
       const criteria = v.criteria.filter((c) => c.text.trim() && !used.has(c.id));
       const drop = v.drop.filter((x) => used.has(x));
       const all = [...s.feasibility.criteria.filter((c) => !drop.includes(c.id)), ...criteria].map((c) => c.id);
-      const { problems, order } = machine.checkPlan(v.tasks, { protectedGlobs: [...integrity.ALWAYS_PROTECTED, ...(s.cfg.protected || [])], maxTasks: s.cfg.maxTasks, existing: s.tasks.map((t) => t.id) });
+      const { problems, order } = machine.checkPlan(v.tasks, { protectedGlobs: [...integrity.ALWAYS_PROTECTED, ...(s.cfg.protected || [])], maxTasks: s.cfg.maxTasks, existing: s.tasks.map((t) => t.id), taken: s.tasks.map((t) => ({ id: t.id, tests: [...t.tests, ...Object.keys(t.testHashes || {})] })) });
       for (const c of criteria) if (!v.tasks.some((t) => t.criteria.includes(c.id))) problems.push(`criterion ${c.id} is in no task`);
       for (const t of v.tasks) for (const c of t.criteria) if (!all.includes(c)) problems.push(`criterion ${c} does not exist`);
       if (problems.length) {
@@ -517,7 +528,10 @@ async function drive(dir, opts = {}) {
         resetTo(repo, before);
         put({ type: 'task.red.missing', task: t.id, why });
       };
-      const { kept, violations, dodges, sha } = settle({ allow: t.tests, message: `test: ${t.title} (${t.id})` });
+      // Tests another part already proved with stay as they are: this part writes its own.
+      const { kept, violations, dodges, sha } = settle({ allow: t.tests, frozen: provenElsewhere(t), message: `test: ${t.title} (${t.id})` });
+      const taken = violations.filter((x) => x.rule === 'frozen-test').map((x) => x.file);
+      if (!kept.length && taken.length) return missing(`${taken.join(', ')} already holds the proven tests of another part and stays as it is; write this part's tests in a new file that matches ${t.tests.join(', ')}`);
       if (!kept.length) return missing(`no test file matches ${t.tests.join(', ')}${violations.length ? `; these were put back: ${violations.map((x) => x.file).join(', ')}` : ''}`);
       if (dodges.length) return missing(`skipped tests or silenced checks: ${dodges.map((d) => `${d.file}: ${d.line}`).join('; ')}`);
       if (!allowed(v.command)) return missing(`\`${v.command}\` is not a plain command that only runs these tests`);
@@ -601,7 +615,7 @@ async function drive(dir, opts = {}) {
       const before = Object.fromEntries(Object.keys(t.testHashes).map((f) => [f, (fs.readFileSync(path.join(repo, f), 'utf8').match(/\b(?:it|test|t)\s*\(/g) || []).length]));
       const v = await job('tester', t.id, prompts.extender(s, t), schemas.TESTS);
       if (!v) return;
-      const { kept, dodges, sha } = settle({ allow: t.tests, message: `test: ${t.title} (${t.id}, more proof)` });
+      const { kept, dodges, sha } = settle({ allow: t.tests, frozen: provenElsewhere(t), message: `test: ${t.title} (${t.id}, more proof)` });
       const files = [...new Set([...Object.keys(t.testHashes), ...kept])];
       const lost = Object.keys(before).filter((f) => !fs.existsSync(path.join(repo, f)) || (fs.readFileSync(path.join(repo, f), 'utf8').match(/\b(?:it|test|t)\s*\(/g) || []).length < before[f]);
       const fine = kept.length > 0 && !dodges.length && !lost.length && allowed(v.command);
@@ -621,7 +635,7 @@ async function drive(dir, opts = {}) {
         // What the check printed names the variables better than the diagnosis' own words; either will do.
         const named = readiness.envProblem(t.failures.map((x) => x.output || '').join('\n')) || readiness.envProblem(v.cause);
         const line = String(v.cause).split('\n').find((l) => l.trim()) || '';
-        const b = { task: t.id, command: f.command || t.testCommand, line: line.trim().slice(0, 300), missing: named && named.missing, fp: `dx-${fp || 'none'}` };
+        const b = { task: t.id, command: f.command || t.testCommand, line: line.trim().slice(0, 300), missing: named && named.missing, fp: `dx-${fp || 'none'}`, evidence: `${t.failures.map((x) => x.output || '').join('\n')}\n${v.cause}` };
         if (await autoPrepare(b)) return put({ type: 'task.recheck', task: t.id });
         envBlock(b, () => block({ task: t.id, reason: 'checks-cannot-run', detail: line.trim().slice(0, 300) }));
       }

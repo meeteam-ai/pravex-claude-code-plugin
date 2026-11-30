@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { fold, next, checkPlan, initial, reduce, DEFAULTS } = require('./machine');
 
-const T = (id, over = {}) => ({ id, title: id, criteria: ['AC-1'], dependsOn: [], files: ['src/**'], tests: ['test/**'], ...over });
+const T = (id, over = {}) => ({ id, title: id, criteria: ['AC-1'], dependsOn: [], files: ['src/**'], tests: [`test/${id}.test.js`], ...over });
 const started = (tasks, cfg = {}) => [
   { type: 'run.created', req: { text: 'x' }, cfg },
   { type: 'run.prepared' },
@@ -95,6 +95,14 @@ test('a plan is refused when it loops, leaves the repository, touches what is pr
   assert.match(bad([T('T1')], { criteria: [{ id: 'AC-1' }, { id: 'AC-2' }] }), /AC-2 is in no task/);
   assert.match(bad([T('1; rm')]), /must look like/);
   assert.match(bad([]), /no tasks/);
+});
+
+test('a plan is refused when two tasks share a test file, with the ones already built too', () => {
+  const bad = (tasks, opts) => checkPlan(tasks, opts).problems.join('\n');
+  assert.match(bad([T('T1', { tests: ['packages/shared/src/plan.test.ts'] }), T('T2', { tests: ['packages/shared/src/plan.test.ts'] })]), /T2: packages\/shared\/src\/plan\.test\.ts is also a test file of T1/);
+  assert.match(bad([T('T1', { tests: ['test/**'] }), T('T2', { tests: ['./test/b.test.js'] })]), /also a test file of T1/);
+  assert.match(bad([T('T3', { tests: ['test/a.test.js'] })], { existing: ['T1'], taken: [{ id: 'T1', tests: ['test/a.test.js'] }] }), /T3: test\/a\.test\.js is also a test file of T1/);
+  assert.deepEqual(checkPlan([T('T1', { tests: ['test/a.test.js'] }), T('T2', { tests: ['test/b.test.js'] })]).problems, []);
 });
 
 /** Plays a whole run against answers chosen at random: whatever happens, it must end, and soon. */

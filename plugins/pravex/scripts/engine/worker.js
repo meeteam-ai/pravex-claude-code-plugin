@@ -89,6 +89,8 @@ async function ask(job, { claude = 'claude', timeoutMs = 45 * 60e3, idleMs = 10 
         if (c.type === 'tool_use') {
           progress.tool = c.name;
           if (c.name === 'Bash' && c.input) used.set(c.id, String(c.input.command || ''));
+          // A file tool that is refused says which file: that is what tells a person what to allow.
+          else if (c.input && (c.input.file_path || c.input.path)) used.set(c.id, String(c.input.file_path || c.input.path).replace(`${job.cwd || ''}/`, ''));
         }
         if (c.type === 'text') text = c.text;
       }

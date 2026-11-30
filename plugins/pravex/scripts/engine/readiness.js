@@ -230,6 +230,18 @@ function fillValue(name, example) {
   return null;
 }
 
+/**
+ * When a check cannot reach a local service and names no variable (`ECONNREFUSED`, nothing more), the committed example's
+ * addresses of this machine that are not set yet: the application may fall back to a default port the repository does not
+ * use. A database only when it is a test one, so no check ever writes to the developer's own data.
+ */
+const DATABASE = /(^|_)(DATABASE|DB|POSTGRES|POSTGRESQL|PG|MYSQL|MARIADB|MONGO|MONGODB)(_|$)/;
+function localAddresses(example, given = {}) {
+  return Object.entries(example || {})
+    .filter(([name, v]) => given[name] === undefined && localUrl(v) && !THIRD_PARTY.test(name) && (!DATABASE.test(name) || /(^|_)TEST(_|$)/.test(name)))
+    .map(([name, value]) => ({ name, value, how: 'example' }));
+}
+
 /** Adds lines to the machine's file for this repository, never over a value that is already there. Private to the person. */
 function writeMachineEnv(file, entries, now = new Date()) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -276,4 +288,4 @@ function composeServices(repo) {
 /** Output that says a service is not answering here, as opposed to a value being missing. */
 const NOT_RUNNING = /ECONNREFUSED|could not connect|connection (?:to server at .* )?refused|Can't reach database server|getaddrinfo|Connection refused/i;
 
-module.exports = { THIRD_PARTY, fillValue, readExample, localUrl, writeMachineEnv, composeServices, NOT_RUNNING, SIGNS, envProblem, problemFp, repoKey, envFileOf, parseEnv, projectConfig, checkEnv, setupAllowed, fixRequirement };
+module.exports = { THIRD_PARTY, fillValue, readExample, localUrl, localAddresses, writeMachineEnv, composeServices, NOT_RUNNING, SIGNS, envProblem, problemFp, repoKey, envFileOf, parseEnv, projectConfig, checkEnv, setupAllowed, fixRequirement };
