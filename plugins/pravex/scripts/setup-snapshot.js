@@ -28,6 +28,17 @@
  * tools' config files, never a token), whether the permission rules allow, ask or deny a fixed
  * list of capabilities (never the rules), and each agent's prompt, masked and capped.
  *
+ * Since version 3 (plugin 0.20, X-ray item text): each skill's `SKILL.md` body and each command's
+ * body, masked like agent prompts, 6,000 characters each (`truncated` and `fullLength` say when
+ * one was cut) and inside the same 250,000 total (`omitted` past it); the names of a skill's
+ * supporting files, never their content; and where each item's file sits under its scope
+ * (`agents/reviewer.md`). Two ways to keep text home:
+ *
+ * - `"private": ["ops:deploy", "reviewer", "gsd:*"]` in `~/.pravex/config.json`: those items
+ *   travel as `{ name, source, plugin, private: true }` (their uses still count);
+ * - the workspace turning item text off: the server answers `itemText: false`, which is kept
+ *   in `~/.pravex/setup-policy.json`, and from then on no prompt, body or file name is read.
+ *
  * Every name must match the server's facet name pattern or the entry is dropped (never
  * rewritten), and every list stops at 100.
  *
@@ -43,8 +54,8 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const envLib = require('./environment');
 
-/** 2: folders, connections, capabilities and agent prompts (plan 0011). */
-const SETUP_VERSION = 2;
+/** 3: skill and command bodies, supporting file names, private items (plugin 0.20). 2: folders, connections, capabilities and agent prompts (plan 0011). */
+const SETUP_VERSION = 3;
 const SETUP_ROUTE = '/api/claude-setup/snapshot';
 /** The server's `FACET_NAME_RE`. An entry whose name does not match is dropped, not mangled. */
 const FACET_NAME_RE = /^[A-Za-z0-9][\w.:@/-]{0,63}$/;
@@ -143,6 +154,13 @@ function unquote(s) {
 }
 
 const FRONTMATTER_KEYS = new Set(['name', 'description', 'model', 'tools']);
+/** Supporting files listed for one skill, how deep, and the shape of one name. */
+const MAX_SKILL_FILES = 50;
+const SKILL_FILES_DEPTH = 3;
+const FILE_PART_RE = /^[\w@+][\w.@+ -]{0,99}$/;
+const MAX_FILE_PATH = 160;
+/** Private patterns read from the config file; more is not a list anybody writes. */
+const MAX_PRIVATE = 200;
 
 /**
  * `name`, `description`, `model` and `tools` from a Markdown file's YAML frontmatter, and
@@ -371,45 +389,158 @@ function mdFiles(dir, depth = 2, prefix = []) {
   return out;
 }
 
-function agentsIn(dir, source, plugin = null) {
+/**
+ * How items are read: whether their text may be (the workspace's choice, kept from the server's answer) and whether
+ * the developer keeps one private. The default reads text and keeps nothing private.
+ */
+const OPEN = { itemText: true, isPrivate: () => false };
+
+/** A private item: its name and where it comes from, so its uses still count. Nothing from the file. */
+const privateEntry = (name, source, plugin) => ({ name, source, plugin, private: true });
+
+/** Adds `truncated` and `fullLength` when the text was cut. */
+function withCut(entry, t) {
+  if (t && t.truncated) {
+    entry.truncated = true;
+    entry.fullLength = t.fullLength;
+  }
+  return entry;
+}
+
+function agentsIn(dir, source, plugin = null, read = OPEN) {
   const out = [];
   for (const { file, parts } of mdFiles(dir)) {
     const fm = frontmatter(readHead(file));
     const name = typeof fm.name === 'string' && fm.name.trim() ? fm.name.trim() : parts[parts.length - 1];
     if (!validName(name)) continue;
-    out.push({
-      name,
-      description: cleanDescription(fm.description),
-      model: cleanValue(fm.model),
-      tools: cleanTools(fm.tools),
-      prompt: envLib.agentPrompt(file),
-      source,
-      plugin,
-    });
+    if (read.isPrivate('agent', name, plugin)) {
+      out.push(privateEntry(name, source, plugin));
+      continue;
+    }
+    const t = read.itemText ? envLib.itemText(file) : null;
+    out.push(
+      withCut(
+        {
+          name,
+          description: cleanDescription(fm.description),
+          model: cleanValue(fm.model),
+          tools: cleanTools(fm.tools),
+          prompt: t ? t.text : null,
+          file: relFile('agents', parts, '.md'),
+          source,
+          plugin,
+        },
+        t,
+      ),
+    );
   }
   return out;
 }
 
-function skillsIn(dir, source, plugin = null) {
+/** `agents/team/reviewer.md`: where the file sits under its scope's folder (`~/.claude`, `.claude`, the plugin). */
+function relFile(folder, parts, ext = '') {
+  const p = [folder, ...parts].join('/') + ext;
+  return p.length <= MAX_FILE_PATH && parts.every((x) => FILE_PART_RE.test(x.replace(/\.md$/, ''))) ? p : null;
+}
+
+/** The names of a skill's other files (`checklist.md`, `scripts/deploy.sh`), never their content; sorted and capped. */
+function skillFiles(dir) {
+  const out = [];
+  const walk = (d, prefix, depth) => {
+    for (const e of listDir(d)) {
+      if (out.length >= MAX_SKILL_FILES * 2) return;
+      if (e.name.startsWith('.') || e.name === 'node_modules' || !FILE_PART_RE.test(e.name)) continue;
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory() && depth > 1) walk(path.join(d, e.name), rel, depth - 1);
+      else if (e.isFile() && rel !== 'SKILL.md' && rel.length <= MAX_FILE_PATH && envLib.maskSecrets(rel) === rel) out.push(rel);
+    }
+  };
+  walk(dir, '', SKILL_FILES_DEPTH);
+  return out.sort().slice(0, MAX_SKILL_FILES);
+}
+
+function skillsIn(dir, source, plugin = null, read = OPEN) {
   const out = [];
   for (const e of listDir(dir)) {
     if (!e.isDirectory()) continue;
-    const text = readHead(path.join(dir, e.name, 'SKILL.md'));
+    const file = path.join(dir, e.name, 'SKILL.md');
+    const text = readHead(file);
     if (text === null) continue;
     const fm = frontmatter(text);
     const name = typeof fm.name === 'string' && fm.name.trim() ? fm.name.trim() : e.name;
     if (!validName(name)) continue;
-    out.push({ name, description: cleanDescription(fm.description), source, plugin });
+    if (read.isPrivate('skill', name, plugin)) {
+      out.push(privateEntry(name, source, plugin));
+      continue;
+    }
+    const t = read.itemText ? envLib.itemText(file) : null;
+    out.push(
+      withCut(
+        {
+          name,
+          description: cleanDescription(fm.description),
+          body: t ? t.text : null,
+          files: read.itemText ? skillFiles(path.join(dir, e.name)) : [],
+          file: relFile('skills', [e.name, 'SKILL.md']),
+          source,
+          plugin,
+        },
+        t,
+      ),
+    );
   }
   return out;
 }
 
 /** A command's name is its path: `commands/gsd/do.md` is `gsd:do`, as Claude Code calls it. */
-function commandsIn(dir, source, plugin = null) {
-  return mdFiles(dir)
-    .map(({ parts }) => parts.join(':'))
-    .filter(validName)
-    .map((name) => ({ name, source, plugin }));
+function commandsIn(dir, source, plugin = null, read = OPEN) {
+  const out = [];
+  for (const { file, parts } of mdFiles(dir)) {
+    const name = parts.join(':');
+    if (!validName(name)) continue;
+    if (read.isPrivate('command', name, plugin)) {
+      out.push(privateEntry(name, source, plugin));
+      continue;
+    }
+    const t = read.itemText ? envLib.itemText(file) : null;
+    out.push(
+      withCut(
+        {
+          name,
+          description: cleanDescription(frontmatter(readHead(file)).description),
+          body: t ? t.text : null,
+          file: relFile('commands', parts, '.md'),
+          source,
+          plugin,
+        },
+        t,
+      ),
+    );
+  }
+  return out;
+}
+
+/**
+ * Whether the developer listed an item as private in `~/.pravex/config.json`. A pattern names it as Claude Code does:
+ * `reviewer`, `ops:deploy` for a plugin's, `/review-pr` for a command; a trailing `*` takes every name that starts so.
+ */
+function privateMatcher(patterns) {
+  const list = (Array.isArray(patterns) ? patterns : [])
+    .filter((p) => typeof p === 'string' && p.trim())
+    .map((p) => p.trim().replace(/^\//, ''))
+    .slice(0, MAX_PRIVATE);
+  if (!list.length) return () => false;
+  return (kind, name, plugin) => {
+    const short = plugin ? String(plugin).split('@')[0] : '';
+    const names = short ? [name, `${short}:${name}`] : [name];
+    return list.some((p) => names.some((n) => (p.endsWith('*') ? n.startsWith(p.slice(0, -1)) : n === p)));
+  };
+}
+
+/** The `private` list of `~/.pravex/config.json`, the file the plugin's sign-in lives in. */
+function privateList(home) {
+  const json = readJson(path.join(home, '.pravex', 'config.json'));
+  return isObject(json) && Array.isArray(json.private) ? json.private : [];
 }
 
 function claudeMd(files) {
@@ -453,12 +584,12 @@ function installedPlugins(home, root) {
 }
 
 /** What one installed plugin brings: its agents, skills, commands, hooks and MCP servers. */
-function pluginContents(id, installPath) {
+function pluginContents(id, installPath, read = OPEN) {
   const out = { agents: [], skills: [], commands: [], hooks: [], mcpServers: [] };
   if (!installPath) return out;
-  out.agents = agentsIn(path.join(installPath, 'agents'), 'plugin', id);
-  out.skills = skillsIn(path.join(installPath, 'skills'), 'plugin', id);
-  out.commands = commandsIn(path.join(installPath, 'commands'), 'plugin', id);
+  out.agents = agentsIn(path.join(installPath, 'agents'), 'plugin', id, read);
+  out.skills = skillsIn(path.join(installPath, 'skills'), 'plugin', id, read);
+  out.commands = commandsIn(path.join(installPath, 'commands'), 'plugin', id, read);
   const manifest = readJson(path.join(installPath, '.claude-plugin', 'plugin.json'));
   const hooksJson = readJson(path.join(installPath, 'hooks', 'hooks.json'));
   let hooks = isObject(hooksJson) ? hooksJson.hooks : null;
@@ -521,9 +652,22 @@ function shortHostname(raw = os.hostname()) {
  *
  * `repo` is the session's `owner/name` (the same slug its reports carry). `root` is the
  * repository's top directory, found with git when not given. Without both there is no
- * `project`.
+ * `project`. `itemText: false` (the workspace turned it off) reads no prompt, body or file
+ * name; `privateItems` defaults to the `private` list of `~/.pravex/config.json`.
  */
-function buildSnapshot({ home = os.homedir(), cwd = process.cwd(), repo = '', root, env = process.env, pluginVersion = 'unknown', machineId = null, claudeVersion } = {}) {
+function buildSnapshot({
+  home = os.homedir(),
+  cwd = process.cwd(),
+  repo = '',
+  root,
+  env = process.env,
+  pluginVersion = 'unknown',
+  machineId = null,
+  claudeVersion,
+  itemText = true,
+  privateItems,
+} = {}) {
+  const read = { itemText: itemText !== false, isPrivate: privateMatcher(privateItems === undefined ? privateList(home) : privateItems) };
   const claudeDir = path.join(home, '.claude');
   const userSettings = [readJson(path.join(claudeDir, 'settings.json')), readJson(path.join(claudeDir, 'settings.local.json'))];
   const claudeJson = readJson(path.join(home, '.claude.json'));
@@ -548,7 +692,7 @@ function buildSnapshot({ home = os.homedir(), cwd = process.cwd(), repo = '', ro
     const merged = { agents: [], skills: [], commands: [], hooks: [], mcpServers: [] };
     for (const id of ids) {
       if (!validName(id) || !installed[id]) continue;
-      const c = pluginContents(id, installed[id].installPath);
+      const c = pluginContents(id, installed[id].installPath, read);
       for (const k of Object.keys(merged)) merged[k].push(...c[k]);
     }
     return merged;
@@ -568,9 +712,9 @@ function buildSnapshot({ home = os.homedir(), cwd = process.cwd(), repo = '', ro
       ...fromUserPlugins.mcpServers,
     ],
     plugins,
-    agents: [...agentsIn(path.join(claudeDir, 'agents'), 'user'), ...fromUserPlugins.agents],
-    skills: [...skillsIn(path.join(claudeDir, 'skills'), 'user'), ...fromUserPlugins.skills],
-    commands: [...commandsIn(path.join(claudeDir, 'commands'), 'user'), ...fromUserPlugins.commands],
+    agents: [...agentsIn(path.join(claudeDir, 'agents'), 'user', null, read), ...fromUserPlugins.agents],
+    skills: [...skillsIn(path.join(claudeDir, 'skills'), 'user', null, read), ...fromUserPlugins.skills],
+    commands: [...commandsIn(path.join(claudeDir, 'commands'), 'user', null, read), ...fromUserPlugins.commands],
     hooks: [...hookEntries(userHooks, 'user'), ...fromUserPlugins.hooks],
   });
 
@@ -606,9 +750,9 @@ function buildSnapshot({ home = os.homedir(), cwd = process.cwd(), repo = '', ro
           ...fromProjectPlugins.mcpServers,
         ],
         plugins: [],
-        agents: [...agentsIn(path.join(projectRoot, '.claude', 'agents'), 'project'), ...fromProjectPlugins.agents],
-        skills: [...skillsIn(path.join(projectRoot, '.claude', 'skills'), 'project'), ...fromProjectPlugins.skills],
-        commands: [...commandsIn(path.join(projectRoot, '.claude', 'commands'), 'project'), ...fromProjectPlugins.commands],
+        agents: [...agentsIn(path.join(projectRoot, '.claude', 'agents'), 'project', null, read), ...fromProjectPlugins.agents],
+        skills: [...skillsIn(path.join(projectRoot, '.claude', 'skills'), 'project', null, read), ...fromProjectPlugins.skills],
+        commands: [...commandsIn(path.join(projectRoot, '.claude', 'commands'), 'project', null, read), ...fromProjectPlugins.commands],
         hooks: [...hookEntries(projectHooks, 'project'), ...fromProjectPlugins.hooks],
       }),
       workflows: workflows(projectRoot),
@@ -616,7 +760,9 @@ function buildSnapshot({ home = os.homedir(), cwd = process.cwd(), repo = '', ro
     // What Claude may do in this repository: user and project rules together, as Claude Code applies them.
     body.project.settings.capabilities = envLib.capabilitiesOf({ settingsFiles: [...userSettings, ...projectSettings].filter(isObject), projectAllowed });
   }
-  envLib.capPrompts([...body.user.agents, ...(body.project ? body.project.agents : [])]);
+  // One total for every text, agents first (they carried text before skills and commands did).
+  const scopes = [body.user, ...(body.project ? [body.project] : [])];
+  envLib.capTexts([...scopes.flatMap((s) => s.agents), ...scopes.flatMap((s) => s.skills), ...scopes.flatMap((s) => s.commands)]);
   const { connections, clis } = envLib.connectionsOf({ home, env });
   body.environment = {
     directories: envLib.directoriesOf({ home, claudeJson, settingsFiles: [...userSettings, ...projectSettings], commands: true }),
@@ -700,15 +846,50 @@ function remember(home, key, hash, now = Date.now()) {
   writeSent(home, map, now);
 }
 
-/** `{ tracked: true }`, bare or in the API's `{ status, result }` envelope. */
-function accepted(res) {
-  if (!res || res.status < 200 || res.status >= 300) return false;
+/** The answer's result, bare or in the API's `{ status, result }` envelope; null for a failure. */
+function resultOf(res) {
+  if (!res || res.status < 200 || res.status >= 300) return null;
   try {
     const json = JSON.parse(res.body);
     const result = isObject(json) && json.result !== undefined ? json.result : json;
-    return isObject(result) && result.tracked === true;
+    return isObject(result) ? result : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/** `{ tracked: true }`, bare or in the API's `{ status, result }` envelope. */
+function accepted(res) {
+  const result = resultOf(res);
+  return Boolean(result && result.tracked === true);
+}
+
+function policyFile(home) {
+  return path.join(pravexDir(home), 'setup-policy.json');
+}
+
+/** Whether the workspace lets item text travel, as its server last said. True until it says otherwise. */
+function itemTextAllowed(home) {
+  const json = readJson(policyFile(home));
+  return !(isObject(json) && json.itemText === false);
+}
+
+/** Keeps the server's word on item text (`itemText` in the snapshot's answer); an answer without it changes nothing. */
+function rememberPolicy(home, res, now = Date.now()) {
+  const result = resultOf(res);
+  if (!result || typeof result.itemText !== 'boolean' || result.itemText === itemTextAllowed(home)) return;
+  const file = policyFile(home);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(pravexDir(home), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify({ itemText: result.itemText, at: now }), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* never written */
+    }
   }
 }
 
@@ -744,11 +925,12 @@ function maybeSendSetup({
     await new Promise((r) => setImmediate(r));
     const id = machineId(home);
     if (!id) return { sent: false, reason: 'no-machine-id' };
-    const body = buildSnapshot({ home, cwd, repo, root, env, pluginVersion, machineId: id, claudeVersion });
+    const body = buildSnapshot({ home, cwd, repo, root, env, pluginVersion, machineId: id, claudeVersion, itemText: itemTextAllowed(home) });
     const key = `${id}|${body.project ? body.project.repo : ''}`;
     const hash = hashOf(body);
     if (!isDue(home, key, hash, now)) return { sent: false, reason: 'unchanged' };
     const res = await send(SETUP_ROUTE, body);
+    rememberPolicy(home, res, now);
     if (!accepted(res)) return { sent: true, accepted: false, reason: `status ${res && res.status}` };
     remember(home, key, hash, now);
     return { sent: true, accepted: true, reason: 'ok' };
@@ -815,7 +997,9 @@ module.exports = {
   hashOf,
   hostOf,
   isDue,
+  itemTextAllowed,
   launcherOf,
+  privateMatcher,
   machineId,
   maybeSendSetup,
   maybeSendStatus,

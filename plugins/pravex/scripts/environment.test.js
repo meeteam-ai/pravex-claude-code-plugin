@@ -93,7 +93,25 @@ test('agentPrompt takes the body, masks keys and caps it; capPrompts keeps the t
   assert.ok(prompt.includes('[redacted]'));
   assert.equal(prompt.length, env.MAX_PROMPT);
   const agents = env.capPrompts([{ prompt: 'a'.repeat(6) }, { prompt: 'b'.repeat(6) }, { prompt: null }], 10);
-  assert.deepEqual(agents.map((a) => [a.prompt && a.prompt.length, a.promptOmitted === true]), [[6, false], [null, true], [null, false]]);
+  assert.deepEqual(agents.map((a) => [a.prompt && a.prompt.length, a.omitted === true]), [[6, false], [null, true], [null, false]]);
+});
+
+test('itemText says when a body was cut and how long it was; capTexts shares one total across prompts and bodies', () => {
+  const home = tempHome();
+  const long = path.join(home, 'SKILL.md');
+  write(long, `---\nname: deploy\n---\n\n${'y'.repeat(9412)}`);
+  assert.deepEqual(env.itemText(long), { text: 'y'.repeat(env.MAX_PROMPT), truncated: true, fullLength: 9412 });
+  const short = path.join(home, 'cmd.md');
+  write(short, 'Review the pull request $ARGUMENTS.\n\n\n\nWorst first.');
+  assert.deepEqual(env.itemText(short), { text: 'Review the pull request $ARGUMENTS.\n\nWorst first.', truncated: false, fullLength: 49 });
+  write(path.join(home, 'empty.md'), '---\nname: x\n---\n\n  \n');
+  assert.equal(env.itemText(path.join(home, 'empty.md')), null);
+  assert.equal(env.itemText(path.join(home, 'missing.md')), null);
+  const items = env.capTexts(
+    [{ prompt: 'a'.repeat(4) }, { body: 'b'.repeat(4), truncated: true, fullLength: 9000 }, { body: 'c'.repeat(2) }, { body: null }],
+    7,
+  );
+  assert.deepEqual(items, [{ prompt: 'aaaa' }, { body: null, omitted: true }, { body: 'cc' }, { body: null }]);
 });
 
 test('readPlanUsage and readRunnerState read what the status line and runner wrote', () => {
