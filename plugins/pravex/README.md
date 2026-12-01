@@ -475,7 +475,8 @@ It is **names and shapes, never values**:
 | --- | --- |
 | Machine | A random id kept in `~/.pravex/machine-id` (not derived from the hardware), the hostname's first label, platform, architecture, plugin and Claude Code versions |
 | MCP servers | Name, transport (`stdio`, `http`, `sse`), scope (`user`, `project`, `local`, `plugin`), the launcher's base name for stdio (`npx`, `uvx`, `docker`) or the URL's **host** for http |
-| Agents, skills, commands | Name, the first 160 characters of the frontmatter description, and an agent's model and tool names |
+| Agents, skills, commands | Name, the first 160 characters of the frontmatter description, an agent's model and tool names, and where the file sits under its folder (`agents/reviewer.md`) |
+| Their text (0.20.0) | The body of each agent file, `SKILL.md` and command file after its frontmatter, with key-shaped strings masked, at most 6,000 characters each (and how long it was when cut) and 250,000 in all; for a skill, the **names** of its other files, never their content |
 | Plugins | Installed plugin ids, whether each is enabled, and its version |
 | Hooks | Event and how many hooks run on it, per source |
 | Permissions | How many allow, ask and deny rules there are, the default mode, the model and effort, whether a deny rule covers `.env` files or secrets, whether the dangerous-mode prompt is skipped, whether a status line is set |
@@ -486,10 +487,27 @@ It reads `~/.claude/settings*.json`, `~/.claude.json`, `~/.claude/{agents,skills
 each enabled plugin's directory, and in the session's repository `CLAUDE.md`,
 `.claude/CLAUDE.md`, `.mcp.json`, `.claude/settings*.json`, `.claude/{agents,skills,commands}`
 and `.github/workflows/`. **Never sent:** MCP `env`, `headers` or `args`, URL paths
-or queries, permission rule strings, hook commands, or the content of any file
-beyond those frontmatter fields. A name that does not look like one (letters,
+or queries, permission rule strings, hook commands, `CLAUDE.md`, a skill's supporting
+files, or the content of any other file. A name that does not look like one (letters,
 digits and `.:@/_-`, at most 64 characters) is dropped, and every list stops at 100.
 A broken file is skipped.
+
+**Agents, skills and commands open in the X-ray with their full text** (0.20.0). You see
+your own; your workspace's admins see yours. Two ways to keep text here:
+
+- **Private items.** List them in `~/.pravex/config.json` (the file your sign-in lives in;
+  signing in again or a token refresh keeps the list):
+  `"private": ["ops:deploy", "reviewer", "/review-pr", "gsd:*"]`. A name is written as
+  Claude Code calls it (`plugin:name` for a plugin's), and a trailing `*` takes every name
+  that starts so. A private item travels as its name and where it comes from, so its uses
+  still count: no description, no text, no file names.
+- **The workspace's switch.** An admin can turn item text off in Settings › Workspace.
+  The server then stores none (it drops whatever arrives) and says so in its answer; the
+  plugin keeps that in `~/.pravex/setup-policy.json` and stops reading any prompt, body or
+  file name until the server says it is back on.
+
+A machine on an older plugin keeps sending what it sent before; the X-ray asks it to run
+`/pravex:update`.
 
 Nothing is sent for an incognito session or without a seat, and nothing reads
 your setup for Codex. Set `PRAVEX_SETUP=0` to turn it off on this machine.

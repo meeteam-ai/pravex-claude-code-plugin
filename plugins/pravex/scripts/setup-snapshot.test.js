@@ -4,8 +4,9 @@
  *
  * The fixture below is a synthetic home and repository stuffed with fake secrets in every
  * place real ones live: MCP `env`, `headers` and `args`, tokens in URL paths and queries,
- * hook commands, permission rules, `CLAUDE.md` bodies and agent prompts. None of them may
- * appear anywhere in the snapshot.
+ * hook commands, permission rules, `CLAUDE.md` bodies, agent prompts, skill and command bodies and
+ * skills' supporting files. None of them may appear anywhere in the snapshot. Since 0.20 the
+ * bodies of agents, skills and commands travel (masked); the supporting files' content never does.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -29,8 +30,8 @@ const SECRETS = [
   'curl -H',
   'CLAUDE_MD_BODY_FAKE_LINE',
   'PROJECT_MD_BODY_FAKE_LINE',
-  'SKILL_BODY_FAKE',
-  'COMMAND_BODY_FAKE',
+  'SUPPORT_FILE_BODY_FAKE',
+  'xoxb-FAKEslack0000token',
   'Read(./.env)',
   'Bash(rm -rf:*)',
   'git push --force',
@@ -141,11 +142,15 @@ function fixture() {
   write(path.join(claude, 'agents', 'evil.md'), md('name: evil name; rm -rf\ndescription: x', 'AGENT_PROMPT_BODY_FAKE'));
   write(
     path.join(claude, 'skills', 'deploy', 'SKILL.md'),
-    md(`name: deploy\ndescription: "Deploys\u0007 the app\twith ${'x'.repeat(300)}"`, 'SKILL_BODY_FAKE'),
+    md(`name: deploy\ndescription: "Deploys\u0007 the app\twith ${'x'.repeat(300)}"`, 'SKILL_BODY_FAKE with key sk-live-FAKE0000secretAAAA1111'),
   );
+  write(path.join(claude, 'skills', 'deploy', 'checklist.md'), 'SUPPORT_FILE_BODY_FAKE password=FAKE_DB_PASSWORD_VALUE');
+  write(path.join(claude, 'skills', 'deploy', 'scripts', 'deploy.sh'), 'SUPPORT_FILE_BODY_FAKE');
+  write(path.join(claude, 'skills', 'deploy', '.env'), 'SUPPORT_FILE_BODY_FAKE');
+  write(path.join(claude, 'skills', 'deploy', 'ghp_FAKEgithubTOKEN000000000000.txt'), 'SUPPORT_FILE_BODY_FAKE');
   write(path.join(claude, 'skills', 'unnamed', 'SKILL.md'), md('description: Uses the folder name, key ghp_FAKEgithubTOKEN000000000000', 'SKILL_BODY_FAKE'));
   write(path.join(claude, 'skills', 'empty-folder', 'README.md'), 'not a skill');
-  write(path.join(claude, 'commands', 'ship.md'), md('description: Ships it', 'COMMAND_BODY_FAKE'));
+  write(path.join(claude, 'commands', 'ship.md'), md('description: Ships it', 'COMMAND_BODY_FAKE with Bearer FAKEbearer9999token and xoxb-FAKEslack0000token'));
   write(path.join(claude, 'commands', 'gsd', 'do.md'), 'COMMAND_BODY_FAKE');
 
   write(path.join(claude, 'plugins', 'installed_plugins.json'), {
@@ -216,7 +221,7 @@ test('emits exactly the wire shape', () => {
   const fx = fixture();
   const s = build(fx, { claudeVersion: '2.3.1' });
   assert.deepStrictEqual(Object.keys(s), ['v', 'machineId', 'hostname', 'platform', 'arch', 'pluginVersion', 'claudeVersion', 'user', 'project', 'environment']);
-  assert.strictEqual(s.v, 2);
+  assert.strictEqual(s.v, 3);
   assert.deepStrictEqual(Object.keys(s.environment), ['directories', 'connections', 'clis']);
   assert.strictEqual(s.machineId, 'machine-1');
   assert.strictEqual(s.pluginVersion, '0.13.0');
@@ -226,9 +231,9 @@ test('emits exactly the wire shape', () => {
   assert.deepStrictEqual(Object.keys(s.project), ['repo', ...scopeKeys, 'workflows']);
   assert.deepStrictEqual(Object.keys(s.user.settings), ['model', 'effort', 'defaultMode', 'allow', 'ask', 'deny', 'denyCoversSecrets', 'capabilities', 'skipDangerousPrompt', 'statusLine']);
   for (const m of [...s.user.mcpServers, ...s.project.mcpServers]) assert.deepStrictEqual(Object.keys(m), ['name', 'transport', 'scope', 'launcher', 'host', 'plugin']);
-  for (const a of s.user.agents) assert.deepStrictEqual(Object.keys(a), ['name', 'description', 'model', 'tools', 'prompt', 'source', 'plugin']);
-  for (const k of s.user.skills) assert.deepStrictEqual(Object.keys(k), ['name', 'description', 'source', 'plugin']);
-  for (const c of s.user.commands) assert.deepStrictEqual(Object.keys(c), ['name', 'source', 'plugin']);
+  for (const a of s.user.agents) assert.deepStrictEqual(Object.keys(a), ['name', 'description', 'model', 'tools', 'prompt', 'file', 'source', 'plugin']);
+  for (const k of s.user.skills) assert.deepStrictEqual(Object.keys(k), ['name', 'description', 'body', 'files', 'file', 'source', 'plugin']);
+  for (const c of s.user.commands) assert.deepStrictEqual(Object.keys(c), ['name', 'description', 'body', 'file', 'source', 'plugin']);
   for (const h of s.user.hooks) assert.deepStrictEqual(Object.keys(h), ['event', 'count', 'source', 'plugin']);
   for (const p of s.user.plugins) assert.deepStrictEqual(Object.keys(p), ['id', 'enabled', 'version']);
   assert.ok(!s.hostname.includes('.') && s.hostname.length <= 64);
@@ -314,9 +319,26 @@ test('plugins: installed and enabled, with versions; only enabled plugins bring 
     { id: 'off@acme', enabled: false, version: '0.1.0' },
     { id: 'ops@acme', enabled: true, version: '1.2.3' },
   ]);
-  assert.deepStrictEqual(byName(user.agents, 'oncall'), { name: 'oncall', description: 'Handles pages', model: null, tools: ['Bash'], prompt: 'AGENT_PROMPT_BODY_FAKE', source: 'plugin', plugin: 'ops@acme' });
-  assert.deepStrictEqual(byName(user.skills, 'rollback'), { name: 'rollback', description: 'Rolls back', source: 'plugin', plugin: 'ops@acme' });
-  assert.deepStrictEqual(byName(user.commands, 'page'), { name: 'page', source: 'plugin', plugin: 'ops@acme' });
+  assert.deepStrictEqual(byName(user.agents, 'oncall'), {
+    name: 'oncall',
+    description: 'Handles pages',
+    model: null,
+    tools: ['Bash'],
+    prompt: 'AGENT_PROMPT_BODY_FAKE',
+    file: 'agents/oncall.md',
+    source: 'plugin',
+    plugin: 'ops@acme',
+  });
+  assert.deepStrictEqual(byName(user.skills, 'rollback'), {
+    name: 'rollback',
+    description: 'Rolls back',
+    body: 'SKILL_BODY_FAKE',
+    files: [],
+    file: 'skills/rollback/SKILL.md',
+    source: 'plugin',
+    plugin: 'ops@acme',
+  });
+  assert.deepStrictEqual(byName(user.commands, 'page'), { name: 'page', description: null, body: 'COMMAND_BODY_FAKE', file: 'commands/page.md', source: 'plugin', plugin: 'ops@acme' });
   const pluginHooks = user.hooks.filter((h) => h.source === 'plugin');
   assert.deepStrictEqual(pluginHooks, [
     { event: 'SessionStart', count: 2, source: 'plugin', plugin: 'ops@acme' },
@@ -344,6 +366,7 @@ test('agents, skills and commands: frontmatter only, tools as a string or a list
     model: 'sonnet',
     tools: ['Read', 'Grep', 'Bash'],
     prompt: 'AGENT_PROMPT_BODY_FAKE',
+    file: 'agents/reviewer.md',
     source: 'user',
     plugin: null,
   });
@@ -353,11 +376,21 @@ test('agents, skills and commands: frontmatter only, tools as a string or a list
     model: 'haiku',
     tools: ['Read', 'mcp__github__search'],
     prompt: 'AGENT_PROMPT_BODY_FAKE',
+    file: 'agents/listy.md',
     source: 'user',
     plugin: null,
   });
   assert.deepStrictEqual(byName(user.agents, 'inline').tools, ['Read', 'Edit']);
-  assert.deepStrictEqual(byName(user.agents, 'nofront'), { name: 'nofront', description: null, model: null, tools: null, prompt: 'AGENT_PROMPT_BODY_FAKE with no frontmatter', source: 'user', plugin: null });
+  assert.deepStrictEqual(byName(user.agents, 'nofront'), {
+    name: 'nofront',
+    description: null,
+    model: null,
+    tools: null,
+    prompt: 'AGENT_PROMPT_BODY_FAKE with no frontmatter',
+    file: 'agents/nofront.md',
+    source: 'user',
+    plugin: null,
+  });
   assert.ok(!user.agents.some((a) => a.name.startsWith('evil')), 'a name that is not one is dropped, not rewritten');
 
   const deploy = byName(user.skills, 'deploy');
@@ -369,8 +402,81 @@ test('agents, skills and commands: frontmatter only, tools as a string or a list
 
   assert.deepStrictEqual(user.commands.filter((c) => c.source === 'user').map((c) => c.name), ['gsd:do', 'ship']);
   assert.deepStrictEqual(project.agents.map((a) => [a.name, a.source]), [['migrator', 'project']]);
-  assert.deepStrictEqual(project.skills, [{ name: 'release', description: null, source: 'project', plugin: null }]);
-  assert.deepStrictEqual(project.commands, [{ name: 'review-pr', source: 'project', plugin: null }]);
+  assert.deepStrictEqual(project.skills, [{ name: 'release', description: null, body: 'SKILL_BODY_FAKE', files: [], file: 'skills/release/SKILL.md', source: 'project', plugin: null }]);
+  assert.deepStrictEqual(project.commands, [{ name: 'review-pr', description: null, body: 'COMMAND_BODY_FAKE', file: 'commands/review-pr.md', source: 'project', plugin: null }]);
+});
+
+test('skill and command bodies travel masked (0.20); a skill names its other files, never their content', () => {
+  const fx = fixture();
+  const { user } = build(fx);
+  const deploy = byName(user.skills, 'deploy');
+  assert.strictEqual(deploy.body, 'SKILL_BODY_FAKE with key [redacted]');
+  assert.deepStrictEqual(deploy.files, ['checklist.md', 'scripts/deploy.sh']);
+  assert.strictEqual(deploy.file, 'skills/deploy/SKILL.md');
+  const ship = byName(user.commands, 'ship');
+  assert.strictEqual(ship.description, 'Ships it');
+  assert.strictEqual(ship.body, 'COMMAND_BODY_FAKE with Bearer [redacted] and [redacted]');
+  assert.strictEqual(byName(user.commands, 'gsd:do').file, 'commands/gsd/do.md');
+});
+
+test('a long body is cut at 6,000 characters and says how long it was; past the 250,000 total it is left out', () => {
+  const fx = fixture();
+  write(path.join(fx.home, '.claude', 'commands', 'long.md'), 'z'.repeat(9412));
+  const long = byName(build(fx).user.commands, 'long');
+  assert.strictEqual(long.body.length, 6000);
+  assert.strictEqual(long.truncated, true);
+  assert.strictEqual(long.fullLength, 9412);
+  assert.ok(!('truncated' in byName(build(fx).user.commands, 'ship')));
+
+  // 45 agents of 6,000 characters are 270,000: the last ones no longer fit.
+  const full = fixture();
+  for (let i = 0; i < 45; i++) write(path.join(full.home, '.claude', 'agents', `a${String(i).padStart(2, '0')}.md`), 'p'.repeat(6000));
+  const s = build(full);
+  const texts = [...s.user.agents, ...s.project.agents, ...s.user.skills, ...s.project.skills, ...s.user.commands, ...s.project.commands];
+  const total = texts.reduce((n, i) => n + ((i.prompt || i.body || '').length), 0);
+  assert.ok(total <= 250000, `total ${total}`);
+  assert.ok(texts.some((i) => i.omitted === true && i.prompt === null), 'an agent past the total is marked omitted');
+  for (const i of texts.filter((t) => t.omitted)) assert.ok(!('truncated' in i) && !('fullLength' in i));
+});
+
+test('items listed private in ~/.pravex/config.json travel by name only', () => {
+  const fx = fixture();
+  write(path.join(fx.home, '.pravex', 'config.json'), { version: 2, apiHost: 'https://pravex.example', private: ['ops:rollback', 'reviewer', '/gsd:*', 42] });
+  const { user } = build(fx);
+  assert.deepStrictEqual(byName(user.skills, 'rollback'), { name: 'rollback', source: 'plugin', plugin: 'ops@acme', private: true });
+  assert.deepStrictEqual(byName(user.agents, 'reviewer'), { name: 'reviewer', source: 'user', plugin: null, private: true });
+  assert.deepStrictEqual(byName(user.commands, 'gsd:do'), { name: 'gsd:do', source: 'user', plugin: null, private: true });
+  // A plugin's item is not private by its bare name only when the pattern says the plugin.
+  assert.strictEqual(byName(user.agents, 'oncall').prompt, 'AGENT_PROMPT_BODY_FAKE');
+  assert.strictEqual(byName(user.commands, 'ship').body.startsWith('COMMAND_BODY_FAKE'), true);
+  const json = JSON.stringify(build(fx, { privateItems: ['deploy', 'ship'] }));
+  assert.ok(!json.includes('SKILL_BODY_FAKE with key'));
+  assert.ok(!json.includes('Ships it'));
+});
+
+test('privateMatcher: exact names, plugin-qualified names, a leading slash and a trailing star', () => {
+  const m = setup.privateMatcher(['ops:deploy', '/review-pr', 'gsd:*', '  ', null]);
+  assert.strictEqual(m('skill', 'deploy', 'ops@acme'), true);
+  assert.strictEqual(m('skill', 'deploy', null), false);
+  assert.strictEqual(m('command', 'review-pr', null), true);
+  assert.strictEqual(m('command', 'gsd:do', null), true);
+  assert.strictEqual(m('command', 'do', 'gsd@market'), true);
+  assert.strictEqual(m('agent', 'reviewer', null), false);
+  assert.strictEqual(setup.privateMatcher(undefined)('agent', 'x', null), false);
+});
+
+test('with item text off, no prompt, body or file name is read', () => {
+  const fx = fixture();
+  const s = build(fx, { itemText: false });
+  const items = [...s.user.agents, ...s.user.skills, ...s.user.commands, ...s.project.agents, ...s.project.skills, ...s.project.commands];
+  for (const i of items) {
+    assert.ok(i.prompt === undefined || i.prompt === null);
+    assert.ok(i.body === undefined || i.body === null);
+    assert.ok(!i.truncated);
+  }
+  for (const k of s.user.skills) assert.deepStrictEqual(k.files, []);
+  assert.ok(!JSON.stringify(s).includes('_BODY_FAKE'));
+  assert.strictEqual(byName(s.user.agents, 'reviewer').description, 'Reviews diffs for bugs');
 });
 
 test('hooks: event and count per source, never the command', () => {
@@ -506,6 +612,28 @@ test('sends once, then only when the setup changes or 24 h have passed', async (
   // Another repository on the same machine is its own entry.
   assert.strictEqual((await sendWith(fx, { send, now: t0 + 1, repo: 'acme/other' })).reason, 'ok');
   assert.strictEqual(calls.length, 4);
+});
+
+test("the server's word on item text is kept, and the next snapshot follows it", async () => {
+  const fx = fixture();
+  const off = sender({ status: 200, body: JSON.stringify({ status: 200, result: { tracked: true, itemText: false } }) });
+  const t0 = Date.UTC(2026, 10, 30);
+  assert.strictEqual(setup.itemTextAllowed(fx.home), true);
+  await sendWith(fx, { send: off.send, now: t0 });
+  assert.ok(JSON.stringify(off.calls[0].body).includes('AGENT_PROMPT_BODY_FAKE'), 'the first one still carried text');
+  assert.strictEqual(setup.itemTextAllowed(fx.home), false);
+  // The snapshot changed (no text), so it goes again at once, without any.
+  assert.strictEqual((await sendWith(fx, { send: off.send, now: t0 + 1000 })).reason, 'ok');
+  assert.ok(!JSON.stringify(off.calls[1].body).includes('_BODY_FAKE'));
+  // An answer without the field changes nothing; the server turning it back on is followed.
+  const silent = sender();
+  await sendWith(fx, { send: silent.send, now: t0 + 2 * setup.RESEND_AFTER_MS });
+  assert.strictEqual(setup.itemTextAllowed(fx.home), false);
+  const on = sender({ status: 200, body: JSON.stringify({ status: 200, result: { tracked: true, itemText: true } }) });
+  await sendWith(fx, { send: on.send, now: t0 + 4 * setup.RESEND_AFTER_MS });
+  assert.strictEqual(setup.itemTextAllowed(fx.home), true);
+  assert.strictEqual((await sendWith(fx, { send: on.send, now: t0 + 4 * setup.RESEND_AFTER_MS + 1000 })).reason, 'ok');
+  assert.ok(JSON.stringify(on.calls[1].body).includes('AGENT_PROMPT_BODY_FAKE'));
 });
 
 test('a snapshot the server did not accept is sent again next time', async () => {

@@ -303,6 +303,23 @@ test('it refreshes a minute before the token lapses, not after', async () => {
   }
 });
 
+test('a refresh keeps the developer\u2019s own private list (0.20)', async () => {
+  reset();
+  const { server, state, host } = await oauthServer();
+  try {
+    storeLogin(host, state, { expiresInMs: 59 * 1000 });
+    fs.writeFileSync(CONFIG, JSON.stringify({ ...readStored(), private: ['ops:deploy', 'reviewer'] }));
+    await auth.getCredentials({ env: {} });
+    assert.strictEqual(state.refreshes.length, 1);
+    assert.deepStrictEqual(readStored().private, ['ops:deploy', 'reviewer']);
+    // A write that says its own list wins.
+    auth.writeConfigAtomic({ apiHost: host, private: [] });
+    assert.deepStrictEqual(readStored().private, []);
+  } finally {
+    server.close();
+  }
+});
+
 test('a token with just over a minute left is not refreshed yet', async () => {
   reset();
   const { server, state, host } = await oauthServer();

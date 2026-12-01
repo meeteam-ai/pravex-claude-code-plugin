@@ -648,27 +648,49 @@ function maskSecrets(text) {
   return SECRET_PATTERNS.reduce((t, [re, to]) => t.replace(re, to), String(text));
 }
 
-/** The body of an agent file after its frontmatter: masked, trimmed, capped. Null when empty. */
-function agentPrompt(file) {
+const FRONTMATTER_RE = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * The body of an agent, skill or command file after its frontmatter (plugin 0.20: skills and commands too): masked,
+ * trimmed, capped at 6,000 characters. `{ text, truncated, fullLength }`, where `fullLength` is the masked body's length
+ * before the cap; null when the file is missing or its body empty.
+ */
+function itemText(file) {
   const text = readText(file, PROMPT_BYTES);
   if (typeof text !== 'string') return null;
-  const body = text.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
+  const body = text.replace(FRONTMATTER_RE, '');
   const clean = maskSecrets(body.replace(CONTROL_RE, '')).replace(/\n{3,}/g, '\n\n').trim();
-  return clean ? clean.slice(0, MAX_PROMPT) : null;
+  if (!clean) return null;
+  return clean.length > MAX_PROMPT ? { text: clean.slice(0, MAX_PROMPT), truncated: true, fullLength: clean.length } : { text: clean, truncated: false, fullLength: clean.length };
 }
 
-/** Drops prompts past the snapshot's total, in the order given, and says so on the agent. */
-function capPrompts(agents, budget = MAX_PROMPTS_TOTAL) {
-  let used = 0;
-  for (const a of agents) {
-    if (typeof a.prompt !== 'string') continue;
-    if (used + a.prompt.length > budget) {
-      a.prompt = null;
-      a.promptOmitted = true;
-    } else used += a.prompt.length;
-  }
-  return agents;
+/** The body of an agent file after its frontmatter: masked, trimmed, capped. Null when empty. */
+function agentPrompt(file) {
+  const t = itemText(file);
+  return t ? t.text : null;
 }
+
+/**
+ * Drops texts past the snapshot's total, in the order given, and says so on the item (`omitted: true`). An agent's text
+ * is its `prompt`, a skill's or command's its `body`; all of them share the one total.
+ */
+function capTexts(items, budget = MAX_PROMPTS_TOTAL) {
+  let used = 0;
+  for (const it of items) {
+    const key = typeof it.prompt === 'string' ? 'prompt' : typeof it.body === 'string' ? 'body' : null;
+    if (!key) continue;
+    if (used + it[key].length > budget) {
+      it[key] = null;
+      delete it.truncated;
+      delete it.fullLength;
+      it.omitted = true;
+    } else used += it[key].length;
+  }
+  return items;
+}
+
+/** The agents-only name it had before skills and commands carried text. */
+const capPrompts = capTexts;
 
 const pravexDir = (home) => path.join(home, '.pravex');
 
@@ -795,6 +817,8 @@ module.exports = {
   agentPrompt,
   capabilitiesOf,
   capPrompts,
+  capTexts,
+  itemText,
   claudeDesktopDir,
   connectionsOf,
   directoriesOf,

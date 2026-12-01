@@ -3,7 +3,8 @@
  * How this machine proves who it is to Pravex: OAuth 2.0 tokens from Pravex's own
  * authorization server (pravex-backend ADR 0033, `docs/AUTH.md`).
  *
- *   ~/.pravex/config.json   { version: 2, apiHost, clientId, accessToken, refreshToken, expiresAt }
+ *   ~/.pravex/config.json   { version: 2, apiHost, clientId, accessToken, refreshToken, expiresAt, private? }
+ *                           (`private` is the developer's own list of items kept out of Pravex; every write keeps it)
  *   ~/.pravex/auth.lock     held while a refresh is in flight
  *
  * Shared by the Claude Code plugin and `@pravex/codex`, which ship these files
@@ -154,12 +155,18 @@ function readRaw() {
   }
 }
 
+/** What the developer writes in the file by hand and every write keeps: `private` (items kept out of Pravex, 0.20). */
+const KEPT_KEYS = ['private'];
+
 /** Write through a temporary file and a rename, so a reader never sees half a pair. */
 function writeConfigAtomic(config) {
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  const before = readRaw();
+  const kept = {};
+  for (const k of KEPT_KEYS) if (before[k] !== undefined && config[k] === undefined) kept[k] = before[k];
   const tmp = path.join(CONFIG_DIR, `config.json.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify({ version: 2, ...config }, null, 2)}\n`, { mode: 0o600 });
+    fs.writeFileSync(tmp, `${JSON.stringify({ version: 2, ...kept, ...config }, null, 2)}\n`, { mode: 0o600 });
     // `mode` only applies on creation; the temp file is always new, but be explicit.
     fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, CONFIG_FILE);
